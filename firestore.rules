@@ -1,0 +1,612 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isBoundedStrList(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || (val[0] is string && val[0].size() <= 120));
+    }
+
+    function isBoundedNumList(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is number);
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'ageVerified', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoUrl', 'bio',
+          'imaginePersonaTitle', 'imaginePrompt', 'imagineScene', 'imagineStyle', 'imagineAccent',
+          'ageVerified', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isStr(data.displayName, 1, 80)
+        && isOptStr(data, 'email', 160)
+        && isOptStr(data, 'photoUrl', 500)
+        && isOptStr(data, 'bio', 400)
+        && isOptStr(data, 'imaginePersonaTitle', 100)
+        && isOptStr(data, 'imaginePrompt', 400)
+        && isOptStr(data, 'imagineScene', 600)
+        && isOptStr(data, 'imagineStyle', 40)
+        && isOptStr(data, 'imagineAccent', 40)
+        && data.ageVerified is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPreferences(data) {
+      return data.keys().hasAll(['userId', 'preferredLanguage', 'adultModeEnabled', 'adultConsentConfirmed', 'narrativeLength', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'preferredLanguage', 'adultModeEnabled', 'adultConsentConfirmed',
+          'contentBoundaries', 'narrativeLength', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.preferredLanguage in ['auto', 'English', 'Hindi', 'Marathi', 'Hinglish']
+        && data.adultModeEnabled is bool
+        && data.adultConsentConfirmed is bool
+        && (!data.adultModeEnabled || data.adultConsentConfirmed == true)
+        && isOptStr(data, 'contentBoundaries', 300)
+        && data.narrativeLength in ['concise', 'balanced', 'cinematic']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomCharacter(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'gender', 'age', 'category',
+          'personality', 'background', 'relationshipType', 'openingDialogue',
+          'visibility', 'moderationStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'gender', 'age', 'category',
+          'profileImage', 'imagineStyle', 'personality', 'background', 'appearance',
+          'relationshipType', 'speakingStyle', 'interests', 'likes', 'dislikes',
+          'openingDialogue', 'storySetting', 'aiInstructions',
+          'visibility', 'moderationStatus', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isStr(data.name, 1, 80)
+        && data.gender == 'female'
+        && data.age is number && data.age >= 18 && data.age <= 1000
+        && data.category in ['romance', 'comedy', 'college', 'fantasy', 'mystery', 'mature']
+        && isOptStr(data, 'profileImage', 500)
+        && isOptStr(data, 'imagineStyle', 40)
+        && isStr(data.personality, 2, 600)
+        && isStr(data.background, 2, 1200)
+        && isOptStr(data, 'appearance', 600)
+        && isStr(data.relationshipType, 2, 100)
+        && isOptStr(data, 'speakingStyle', 400)
+        && (!('interests' in data) || isBoundedStrList(data.interests, 10))
+        && (!('likes' in data) || isBoundedStrList(data.likes, 10))
+        && (!('dislikes' in data) || isBoundedStrList(data.dislikes, 10))
+        && isStr(data.openingDialogue, 2, 800)
+        && isOptStr(data, 'storySetting', 600)
+        && isOptStr(data, 'aiInstructions', 1200)
+        && data.visibility in ['private', 'public']
+        && data.moderationStatus in ['approved', 'pending']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStoryScenario(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'summary', 'category',
+          'characterIds', 'openingScene', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'summary', 'category', 'setting',
+          'characterIds', 'openingScene', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isStr(data.title, 1, 120)
+        && isStr(data.summary, 1, 600)
+        && isStr(data.category, 1, 40)
+        && isOptStr(data, 'setting', 500)
+        && isBoundedStrList(data.characterIds, 8)
+        && data.characterIds.size() >= 1
+        && isStr(data.openingScene, 1, 1000)
+        && data.visibility in ['private', 'public']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'characterId', 'characterName', 'isMultiCharacter',
+          'participantIds', 'messageCount', 'relationshipScore', 'relationshipStatus',
+          'currentChapter', 'language', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'characterId', 'characterName', 'storyId', 'isMultiCharacter',
+          'participantIds', 'lastMessagePreview', 'messageCount', 'relationshipScore',
+          'relationshipStatus', 'currentChapter', 'language', 'endingReached',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isStr(data.characterId, 1, 128)
+        && isStr(data.characterName, 1, 120)
+        && isOptStr(data, 'storyId', 128)
+        && data.isMultiCharacter is bool
+        && isBoundedStrList(data.participantIds, 8)
+        && isOptStr(data, 'lastMessagePreview', 300)
+        && data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 100000
+        && data.relationshipScore is number && data.relationshipScore >= 0 && data.relationshipScore <= 100
+        && isStr(data.relationshipStatus, 1, 80)
+        && data.currentChapter is number && data.currentChapter >= 1 && data.currentChapter <= 100
+        && isStr(data.language, 1, 40)
+        && isOptStr(data, 'endingReached', 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, conversationId) {
+      return data.keys().hasAll([
+          'id', 'conversationId', 'userId', 'role', 'speakerName',
+          'content', 'isEdited', 'isFavourite', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'conversationId', 'userId', 'role', 'speakerName',
+          'content', 'isEdited', 'isFavourite', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.conversationId)
+        && data.conversationId == conversationId
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.role in ['user', 'assistant', 'system']
+        && isStr(data.speakerName, 1, 80)
+        && isStr(data.content, 1, 6000)
+        && data.isEdited is bool
+        && data.isFavourite is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMemory(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'characterId', 'category', 'title',
+          'content', 'importance', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'characterId', 'conversationId', 'category',
+          'title', 'content', 'importance', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isStr(data.characterId, 1, 128)
+        && isOptStr(data, 'conversationId', 128)
+        && data.category in ['first_meeting', 'promise', 'favourite', 'argument', 'event', 'relationship', 'timeline', 'summary']
+        && isStr(data.title, 1, 120)
+        && isStr(data.content, 1, 800)
+        && data.importance is number && data.importance >= 1 && data.importance <= 5
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStoryProgress(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'storyId', 'currentChapter',
+          'completedChapters', 'unlockedEndings', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'storyId', 'conversationId', 'currentChapter',
+          'completedChapters', 'unlockedEndings', 'activeEnding', 'branchSummary', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isStr(data.storyId, 1, 128)
+        && isOptStr(data, 'conversationId', 128)
+        && data.currentChapter is number && data.currentChapter >= 1 && data.currentChapter <= 100
+        && isBoundedNumList(data.completedChapters, 50)
+        && isBoundedStrList(data.unlockedEndings, 12)
+        && isOptStr(data, 'activeEnding', 80)
+        && isOptStr(data, 'branchSummary', 600)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFavourite(data) {
+      return data.keys().hasAll(['id', 'userId', 'itemType', 'targetId', 'label', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'itemType', 'targetId', 'characterId', 'label', 'snippet', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.itemType in ['character', 'message', 'story']
+        && isStr(data.targetId, 1, 128)
+        && isOptStr(data, 'characterId', 128)
+        && isStr(data.label, 1, 140)
+        && isOptStr(data, 'snippet', 400)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSoundtrack(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'title', 'prompt', 'mood',
+          'tempo', 'keySignature', 'chords', 'melody', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'title', 'prompt', 'mood',
+          'tempo', 'keySignature', 'chords', 'melody', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isStr(data.title, 1, 120)
+        && isStr(data.prompt, 1, 400)
+        && isStr(data.mood, 1, 60)
+        && data.tempo is number && data.tempo >= 40 && data.tempo <= 220
+        && isStr(data.keySignature, 1, 40)
+        && isBoundedStrList(data.chords, 16)
+        && isBoundedStrList(data.melody, 64)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCharacterImage(data) {
+      return data.keys().hasAll([
+          'characterId', 'characterName', 'profileImageUrl', 'imageStatus', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'characterId', 'characterName', 'profileImageUrl', 'imageStatus', 'updatedBy', 'updatedAt'
+        ])
+        && isValidId(data.characterId)
+        && isStr(data.characterName, 1, 80)
+        && isStr(data.profileImageUrl, 1, 1500)
+        && data.imageStatus in ['ready', 'fallback', 'generating']
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Users (Strict PII Isolation: Owner Only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'photoUrl', 'bio',
+          'imaginePersonaTitle', 'imaginePrompt', 'imagineScene', 'imagineStyle', 'imagineAccent',
+          'ageVerified', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+    }
+
+    // 2. User Preferences (Owner Only)
+    match /userPreferences/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserPreferences(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPreferences(incoming())
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'preferredLanguage', 'adultModeEnabled', 'adultConsentConfirmed',
+          'contentBoundaries', 'narrativeLength', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+    }
+
+    // 3. Custom Female Characters
+    match /characters/{characterId} {
+      allow get: if isSignedIn()
+        && isValidId(characterId)
+        && (existing().ownerId == request.auth.uid
+            || (existing().visibility == 'public' && existing().moderationStatus == 'approved'));
+      allow list: if isSignedIn()
+        && (existing().ownerId == request.auth.uid
+            || (existing().visibility == 'public' && existing().moderationStatus == 'approved'));
+      allow create: if isVerifiedUser()
+        && isValidId(characterId)
+        && isValidCustomCharacter(incoming())
+        && incoming().id == characterId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(characterId)
+        && isValidCustomCharacter(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'age', 'category', 'profileImage', 'imagineStyle',
+          'personality', 'background', 'appearance', 'relationshipType',
+          'speakingStyle', 'interests', 'likes', 'dislikes',
+          'openingDialogue', 'storySetting', 'aiInstructions',
+          'visibility', 'moderationStatus', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser()
+        && isValidId(characterId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // 4. Story Scenarios
+    match /stories/{storyId} {
+      allow get: if isSignedIn()
+        && isValidId(storyId)
+        && (existing().ownerId == request.auth.uid || existing().visibility == 'public');
+      allow list: if isSignedIn()
+        && (existing().ownerId == request.auth.uid || existing().visibility == 'public');
+      allow create: if isVerifiedUser()
+        && isValidId(storyId)
+        && isValidStoryScenario(incoming())
+        && incoming().id == storyId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(storyId)
+        && isValidStoryScenario(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'summary', 'category', 'setting', 'characterIds',
+          'openingScene', 'visibility', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser()
+        && isValidId(storyId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // 5. Conversations & Messages Subcollection (Master Gate)
+    match /conversations/{conversationId} {
+      allow get: if isSignedIn()
+        && isValidId(conversationId)
+        && existing().userId == request.auth.uid;
+      allow list: if isSignedIn()
+        && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(conversationId)
+        && isValidConversation(incoming())
+        && incoming().id == conversationId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(conversationId)
+        && isValidConversation(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'lastMessagePreview', 'messageCount', 'relationshipScore',
+          'relationshipStatus', 'currentChapter', 'language',
+          'endingReached', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser()
+        && isValidId(conversationId)
+        && existing().userId == request.auth.uid;
+
+      match /messages/{messageId} {
+        function parentConversationOwner() {
+          return exists(/databases/$(database)/documents/conversations/$(conversationId))
+            && get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == request.auth.uid;
+        }
+
+        allow get: if isSignedIn()
+          && isValidId(conversationId)
+          && isValidId(messageId)
+          && existing().userId == request.auth.uid
+          && parentConversationOwner();
+        allow list: if isSignedIn()
+          && existing().userId == request.auth.uid
+          && parentConversationOwner();
+        allow create: if isVerifiedUser()
+          && isValidId(conversationId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming(), conversationId)
+          && incoming().id == messageId
+          && incoming().createdAt == request.time
+          && parentConversationOwner();
+        allow update: if isVerifiedUser()
+          && isValidId(conversationId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming(), conversationId)
+          && existing().userId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().conversationId == existing().conversationId
+          && incoming().userId == existing().userId
+          && incoming().role == existing().role
+          && incoming().createdAt == existing().createdAt
+          && parentConversationOwner()
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['content', 'isEdited'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['isFavourite'])
+          );
+        allow delete: if isVerifiedUser()
+          && isValidId(conversationId)
+          && isValidId(messageId)
+          && existing().userId == request.auth.uid
+          && parentConversationOwner();
+      }
+    }
+
+    // 6. Long-Term Character Memories
+    match /memories/{memoryId} {
+      allow get: if isSignedIn()
+        && isValidId(memoryId)
+        && existing().userId == request.auth.uid;
+      allow list: if isSignedIn()
+        && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(memoryId)
+        && isValidMemory(incoming())
+        && incoming().id == memoryId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(memoryId)
+        && isValidMemory(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().characterId == existing().characterId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'category', 'title', 'content', 'importance', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser()
+        && isValidId(memoryId)
+        && existing().userId == request.auth.uid;
+    }
+
+    // 7. Story Progress & Endings
+    match /storyProgress/{progressId} {
+      allow get: if isSignedIn()
+        && isValidId(progressId)
+        && existing().userId == request.auth.uid;
+      allow list: if isSignedIn()
+        && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(progressId)
+        && isValidStoryProgress(incoming())
+        && incoming().id == progressId
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(progressId)
+        && isValidStoryProgress(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().storyId == existing().storyId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'conversationId', 'currentChapter', 'completedChapters',
+          'unlockedEndings', 'activeEnding', 'branchSummary', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser()
+        && isValidId(progressId)
+        && existing().userId == request.auth.uid;
+    }
+
+    // 8. Favourites
+    match /favourites/{favouriteId} {
+      allow get: if isSignedIn()
+        && isValidId(favouriteId)
+        && existing().userId == request.auth.uid;
+      allow list: if isSignedIn()
+        && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(favouriteId)
+        && isValidFavourite(incoming())
+        && incoming().id == favouriteId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(favouriteId)
+        && existing().userId == request.auth.uid;
+    }
+
+    // 9. Soundtracks
+    match /soundtracks/{soundtrackId} {
+      allow get: if isSignedIn()
+        && isValidId(soundtrackId)
+        && existing().userId == request.auth.uid;
+      allow list: if isSignedIn()
+        && existing().userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(soundtrackId)
+        && isValidSoundtrack(incoming())
+        && incoming().id == soundtrackId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(soundtrackId)
+        && existing().userId == request.auth.uid;
+    }
+
+    // 10. Persistent Character Profile Images (Firebase Storage URL Registry)
+    match /characterImages/{characterId} {
+      allow get: if isSignedIn()
+        && isValidId(characterId)
+        && existing().imageStatus in ['ready', 'fallback'];
+      allow list: if isSignedIn()
+        && existing().imageStatus in ['ready', 'fallback'];
+      allow create: if isVerifiedUser()
+        && isValidId(characterId)
+        && isValidCharacterImage(incoming())
+        && incoming().characterId == characterId
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(characterId)
+        && isValidCharacterImage(incoming())
+        && existing().updatedBy == request.auth.uid
+        && incoming().characterId == existing().characterId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'characterName', 'profileImageUrl', 'imageStatus', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+  }
+}

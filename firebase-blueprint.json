@@ -1,0 +1,261 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and personal Imagine studio configuration",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 160 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "bio": { "type": "string", "maxLength": 400 },
+        "imaginePersonaTitle": { "type": "string", "maxLength": 100 },
+        "imaginePrompt": { "type": "string", "maxLength": 400 },
+        "imagineScene": { "type": "string", "maxLength": 600 },
+        "imagineStyle": { "type": "string", "maxLength": 40 },
+        "imagineAccent": { "type": "string", "maxLength": 40 },
+        "ageVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "ageVerified", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "User storytelling, language, and adult content preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "preferredLanguage": { "type": "string", "enum": ["auto", "English", "Hindi", "Marathi", "Hinglish"] },
+        "adultModeEnabled": { "type": "boolean" },
+        "adultConsentConfirmed": { "type": "boolean" },
+        "contentBoundaries": { "type": "string", "maxLength": 300 },
+        "narrativeLength": { "type": "string", "enum": ["concise", "balanced", "cinematic"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "preferredLanguage", "adultModeEnabled", "adultConsentConfirmed", "narrativeLength", "updatedAt"]
+    },
+    "CustomCharacter": {
+      "title": "CustomCharacter",
+      "description": "User-created female AI storytelling character",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "gender": { "type": "string", "enum": ["female"] },
+        "age": { "type": "number" },
+        "category": { "type": "string", "enum": ["romance", "comedy", "college", "fantasy", "mystery", "mature"] },
+        "profileImage": { "type": "string", "maxLength": 500 },
+        "imagineStyle": { "type": "string", "maxLength": 40 },
+        "personality": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "background": { "type": "string", "minLength": 2, "maxLength": 1200 },
+        "appearance": { "type": "string", "maxLength": 600 },
+        "relationshipType": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "speakingStyle": { "type": "string", "maxLength": 400 },
+        "interests": { "type": "array" },
+        "likes": { "type": "array" },
+        "dislikes": { "type": "array" },
+        "openingDialogue": { "type": "string", "minLength": 2, "maxLength": 800 },
+        "storySetting": { "type": "string", "maxLength": 600 },
+        "aiInstructions": { "type": "string", "maxLength": 1200 },
+        "visibility": { "type": "string", "enum": ["private", "public"] },
+        "moderationStatus": { "type": "string", "enum": ["approved", "pending"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "gender", "age", "category", "personality", "background", "relationshipType", "openingDialogue", "visibility", "moderationStatus", "createdAt", "updatedAt"]
+    },
+    "StoryScenario": {
+      "title": "StoryScenario",
+      "description": "Custom or saved multi-character interactive story",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 600 },
+        "category": { "type": "string", "maxLength": 40 },
+        "setting": { "type": "string", "maxLength": 500 },
+        "characterIds": { "type": "array" },
+        "openingScene": { "type": "string", "maxLength": 1000 },
+        "visibility": { "type": "string", "enum": ["private", "public"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "summary", "category", "characterIds", "openingScene", "visibility", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Active storytelling session between user and one or more female characters",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "characterId": { "type": "string", "maxLength": 128 },
+        "characterName": { "type": "string", "maxLength": 120 },
+        "storyId": { "type": "string", "maxLength": 128 },
+        "isMultiCharacter": { "type": "boolean" },
+        "participantIds": { "type": "array" },
+        "lastMessagePreview": { "type": "string", "maxLength": 300 },
+        "messageCount": { "type": "number" },
+        "relationshipScore": { "type": "number" },
+        "relationshipStatus": { "type": "string", "maxLength": 80 },
+        "currentChapter": { "type": "number" },
+        "language": { "type": "string", "maxLength": 40 },
+        "endingReached": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "characterId", "characterName", "isMultiCharacter", "participantIds", "messageCount", "relationshipScore", "relationshipStatus", "currentChapter", "language", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual dialogue or narrative message inside a conversation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant", "system"] },
+        "speakerName": { "type": "string", "maxLength": 80 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 6000 },
+        "isEdited": { "type": "boolean" },
+        "isFavourite": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "userId", "role", "speakerName", "content", "isEdited", "isFavourite", "createdAt"]
+    },
+    "CharacterMemory": {
+      "title": "CharacterMemory",
+      "description": "Persistent long-term memory entry recalled across conversations",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "characterId": { "type": "string", "maxLength": 128 },
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["first_meeting", "promise", "favourite", "argument", "event", "relationship", "timeline", "summary"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "importance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "characterId", "category", "title", "content", "importance", "createdAt", "updatedAt"]
+    },
+    "StoryProgress": {
+      "title": "StoryProgress",
+      "description": "Tracks unlocked story chapters, branches, and alternate endings",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storyId": { "type": "string", "maxLength": 128 },
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "currentChapter": { "type": "number" },
+        "completedChapters": { "type": "array" },
+        "unlockedEndings": { "type": "array" },
+        "activeEnding": { "type": "string", "maxLength": 80 },
+        "branchSummary": { "type": "string", "maxLength": 600 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "storyId", "currentChapter", "completedChapters", "unlockedEndings", "updatedAt"]
+    },
+    "FavouriteItem": {
+      "title": "FavouriteItem",
+      "description": "User favourited character, message, or story",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemType": { "type": "string", "enum": ["character", "message", "story"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "characterId": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 140 },
+        "snippet": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "itemType", "targetId", "label", "createdAt"]
+    },
+    "Soundtrack": {
+      "title": "Soundtrack",
+      "description": "AI-composed custom soundtrack or jingle for storytelling scenes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "mood": { "type": "string", "maxLength": 60 },
+        "tempo": { "type": "number" },
+        "keySignature": { "type": "string", "maxLength": 40 },
+        "chords": { "type": "array" },
+        "melody": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "prompt", "mood", "tempo", "keySignature", "chords", "melody", "createdAt"]
+    },
+    "CharacterImage": {
+      "title": "CharacterImage",
+      "description": "Permanent character portrait storage metadata linking Firebase Storage URLs to characters",
+      "type": "object",
+      "properties": {
+        "characterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "characterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "profileImageUrl": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "imageStatus": { "type": "string", "enum": ["ready", "fallback", "generating"] },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["characterId", "characterName", "profileImageUrl", "imageStatus", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles with Imagine portrait preferences"
+    },
+    "/userPreferences/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Per-user language, adult mode, and narrative preferences"
+    },
+    "/characters/{characterId}": {
+      "schema": { "$ref": "#/entities/CustomCharacter" },
+      "description": "Custom female AI characters created by users"
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/StoryScenario" },
+      "description": "Custom interactive multi-character stories"
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "User chat conversations and story state"
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages inside a conversation"
+    },
+    "/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/CharacterMemory" },
+      "description": "Long-term AI character memories"
+    },
+    "/storyProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/StoryProgress" },
+      "description": "Chapter progress and unlocked endings"
+    },
+    "/favourites/{favouriteId}": {
+      "schema": { "$ref": "#/entities/FavouriteItem" },
+      "description": "User saved favourite characters, messages, and stories"
+    },
+    "/soundtracks/{soundtrackId}": {
+      "schema": { "$ref": "#/entities/Soundtrack" },
+      "description": "AI-composed soundtracks and jingles"
+    },
+    "/characterImages/{characterId}": {
+      "schema": { "$ref": "#/entities/CharacterImage" },
+      "description": "Persistent character profile image URLs stored in Firebase Storage"
+    }
+  }
+}

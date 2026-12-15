@@ -1,0 +1,6 @@
+{
+  "name": "AI STORY",
+  "description": "Female-only interactive AI storytelling, romance, comedy, and roleplay platform with 60+ unique characters, multi-character stories, long-term memory, custom character creation, audio transcription, and AI soundtrack composition.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
