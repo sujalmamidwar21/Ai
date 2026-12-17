@@ -72,6 +72,7 @@ import { GeminiChatbotDrawer } from './components/GeminiChatbotDrawer';
 type AppTab = 'home' | 'discover' | 'stories' | 'chats' | 'profile' | 'create' | 'chat';
 
 const PREVIEW_UID = 'preview_guest_storyteller';
+const ADMIN_EMAIL = 'sujalmamidwar19@gmail.com';
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
@@ -105,6 +106,13 @@ export default function App() {
   const [dataLoading, setDataLoading] = useState(false);
 
   const activeUid = firebaseUser?.uid || (previewMode ? PREVIEW_UID : null);
+  const isAdmin = Boolean(
+    firebaseUser?.email && firebaseUser.email.toLowerCase() === ADMIN_EMAIL,
+  );
+  const getAdminToken = useCallback(async () => {
+    if (!firebaseUser || !isAdmin) return null;
+    return firebaseUser.getIdToken();
+  }, [firebaseUser, isAdmin]);
 
   // Listen to Firebase Auth state
   useEffect(() => {
@@ -294,25 +302,56 @@ export default function App() {
   );
 
   const handleStartStory = useCallback(
-    async (story: StoryScenario, chapterNumber = 1) => {
+    async (story: StoryScenario, chapterNumber?: number) => {
       if (!activeUid) return;
-      const existing = conversations.find((c) => c.storyId === story.id);
-      if (existing && chapterNumber === existing.currentChapter) {
-        const msgs = await loadMessages(activeUid, existing.id);
-        setActiveConversation(existing);
-        setActiveMessages(msgs);
-        setActiveTab('chat');
-        return;
-      }
-
-      const convId = safeId('storyconv');
-      const nowIso = new Date().toISOString();
       const storyParticipants = story.characterIds
         .map((id) => allCharacters.find((c) => c.id === id))
         .filter((c): c is Character => Boolean(c));
       for (const participant of storyParticipants) {
         syncCharacterImageOnce(participant);
       }
+
+      const existing = conversations.find((c) => c.storyId === story.id);
+      if (existing) {
+        const msgs = await loadMessages(activeUid, existing.id);
+        const targetChapter =
+          typeof chapterNumber === 'number' && chapterNumber > 0
+            ? chapterNumber
+            : existing.currentChapter;
+
+        let resolvedConv = existing;
+        if (targetChapter !== existing.currentChapter) {
+          const nowIso = new Date().toISOString();
+          resolvedConv = { ...existing, currentChapter: targetChapter, updatedAt: nowIso };
+          await updateConversationMeta(activeUid, existing.id, { currentChapter: targetChapter });
+          setConversations((prev) =>
+            prev.map((c) => (c.id === existing.id ? resolvedConv : c)),
+          );
+          const existingProg = storyProgress.find((p) => p.storyId === story.id);
+          const nextProg: StoryProgress = {
+            id: existingProg?.id || safeId(`prog_${story.id}`),
+            userId: activeUid,
+            storyId: story.id,
+            conversationId: existing.id,
+            currentChapter: targetChapter,
+            completedChapters: existingProg?.completedChapters || [],
+            unlockedEndings: existingProg?.unlockedEndings || [],
+            activeEnding: existingProg?.activeEnding,
+            updatedAt: nowIso,
+          };
+          await saveStoryProgress(nextProg);
+          setStoryProgress((prev) => [nextProg, ...prev.filter((p) => p.id !== nextProg.id)]);
+        }
+
+        setActiveConversation(resolvedConv);
+        setActiveMessages(msgs);
+        setActiveTab('chat');
+        return;
+      }
+
+      const initialChapter = chapterNumber && chapterNumber > 0 ? chapterNumber : 1;
+      const convId = safeId('storyconv');
+      const nowIso = new Date().toISOString();
 
       const speakerNames = storyParticipants.map((p) => p.name.replace(/\s*—.*$/, '').trim());
       // Strict conversation-only mode: open with pure character dialogue only, zero scene narration
@@ -333,7 +372,7 @@ export default function App() {
         messageCount: 1,
         relationshipScore: 30,
         relationshipStatus: 'Warm Connection',
-        currentChapter: chapterNumber,
+        currentChapter: initialChapter,
         language: preferences?.preferredLanguage || 'auto',
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -361,7 +400,7 @@ export default function App() {
         userId: activeUid,
         storyId: story.id,
         conversationId: convId,
-        currentChapter: chapterNumber,
+        currentChapter: initialChapter,
         completedChapters: existingProg?.completedChapters || [],
         unlockedEndings: existingProg?.unlockedEndings || [],
         updatedAt: nowIso,
@@ -492,9 +531,15 @@ export default function App() {
     : [];
 
   return (
-    <div className="min-h-screen bg-[#09080D] text-[#F7F4FA] flex flex-col">
+    <div
+      className={
+        activeTab === 'chat'
+          ? 'h-[100dvh] max-h-[100dvh] overflow-hidden bg-[#09080D] text-[#F7F4FA] flex flex-col'
+          : 'min-h-[100dvh] bg-[#09080D] text-[#F7F4FA] flex flex-col'
+      }
+    >
       {/* Desktop Top Bar (Strict 3-Zone Contract) & Compact Mobile Header */}
-      <header className="sticky top-0 z-30 h-[56px] lg:h-[68px] bg-[#09080D]/90 backdrop-blur-md border-b border-white/[0.07]">
+      <header className="sticky top-0 z-30 h-[56px] lg:h-[68px] shrink-0 bg-[#09080D]/90 backdrop-blur-md border-b border-white/[0.07]">
         <div className="max-w-7xl h-full mx-auto px-4 sm:px-6 flex items-center justify-between gap-8">
           {/* Zone 1: Single-element Brand Wordmark */}
           <button
@@ -553,8 +598,8 @@ export default function App() {
       <main
         className={`flex-1 max-w-7xl w-full mx-auto ${
           activeTab === 'chat'
-            ? 'px-0 sm:px-6 pt-0 sm:pt-4 pb-16 lg:pb-6'
-            : 'px-4 sm:px-6 pt-6 pb-24 lg:pb-10'
+            ? 'min-h-0 flex flex-col px-0 sm:px-6 pt-0 sm:pt-3 pb-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:pb-5 overflow-hidden'
+            : 'px-4 sm:px-6 pt-6 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-10'
         }`}
       >
         {dataLoading && !profile ? (
@@ -570,7 +615,7 @@ export default function App() {
                 adultModeEnabled={Boolean(preferences?.adultModeEnabled)}
                 onStartCharacterChat={(c) => void handleStartCharacterChat(c)}
                 onResumeConversation={(conv) => void handleResumeConversation(conv)}
-                onStartStory={(st) => void handleStartStory(st, 1)}
+                onStartStory={(st) => void handleStartStory(st)}
                 onToggleFavouriteChar={(c) => void handleToggleFavouriteChar(c)}
                 onNavigate={(tab) => {
                   if (tab === 'stories') setStoriesInitialTab('stories');
@@ -613,6 +658,7 @@ export default function App() {
                 soundtracks={soundtracks}
                 currentUserId={activeUid}
                 initialSubTab={storiesInitialTab}
+                isAdmin={isAdmin}
                 onStartStory={(st, ch) => void handleStartStory(st, ch)}
                 onSaveSoundtrack={async (track) => {
                   await saveSoundtrack(track);
@@ -659,6 +705,8 @@ export default function App() {
                 favourites={favourites}
                 characters={allCharacters}
                 isCloudSignedIn={Boolean(firebaseUser)}
+                isAdmin={isAdmin}
+                getAdminToken={getAdminToken}
                 onSaveProfile={async (next) => {
                   await saveUserProfile(next);
                   setProfile(next);
@@ -695,6 +743,7 @@ export default function App() {
                 soundtracks={soundtracks}
                 profile={profile}
                 preferences={preferences}
+                isAdmin={isAdmin}
                 onBack={() => setActiveTab('chats')}
                 onPersistMessage={async (msg) => {
                   await saveMessage(msg);
@@ -732,16 +781,41 @@ export default function App() {
                   setActiveMessages((prev) => prev.filter((m) => m.id !== msgId));
                 }}
                 onUpdateConversation={async (patch) => {
-                  await updateConversationMeta(activeUid, activeConversation.id, patch);
-                  const updated = {
-                    ...activeConversation,
-                    ...patch,
-                    updatedAt: new Date().toISOString(),
-                  };
-                  setActiveConversation(updated);
-                  setConversations((prev) =>
-                    prev.map((c) => (c.id === updated.id ? updated : c)),
+                  const convId = activeConversation.id;
+                  const storyId = activeConversation.storyId;
+                  const nowIso = new Date().toISOString();
+                  await updateConversationMeta(activeUid, convId, patch);
+                  setActiveConversation((prev) =>
+                    prev && prev.id === convId ? { ...prev, ...patch, updatedAt: nowIso } : prev,
                   );
+                  setConversations((prev) =>
+                    prev.map((c) => (c.id === convId ? { ...c, ...patch, updatedAt: nowIso } : c)),
+                  );
+                  if (storyId && typeof patch.currentChapter === 'number') {
+                    const nextChapter = patch.currentChapter;
+                    const existingProg = storyProgress.find((p) => p.storyId === storyId);
+                    const updatedProg: StoryProgress = {
+                      id: existingProg?.id || safeId(`prog_${storyId}`),
+                      userId: activeUid,
+                      storyId,
+                      conversationId: convId,
+                      currentChapter: nextChapter,
+                      completedChapters: Array.from(
+                        new Set([
+                          ...(existingProg?.completedChapters || []),
+                          ...(nextChapter > 1 ? [nextChapter - 1] : []),
+                        ]),
+                      ),
+                      unlockedEndings: existingProg?.unlockedEndings || [],
+                      activeEnding: existingProg?.activeEnding,
+                      updatedAt: nowIso,
+                    };
+                    await saveStoryProgress(updatedProg);
+                    setStoryProgress((prev) => [
+                      updatedProg,
+                      ...prev.filter((p) => p.id !== updatedProg.id),
+                    ]);
+                  }
                 }}
                 onResetStory={async (chapterNumber = 1) => {
                   if (activeStory) {
@@ -819,10 +893,10 @@ export default function App() {
         </button>
       )}
 
-      {/* Mobile Fixed 5-Tab Bottom Navigation (< 1024px, compact 64px height) */}
+      {/* Mobile Fixed 5-Tab Bottom Navigation (< 1024px, compact 64px + safe-area inset) */}
       <nav
         aria-label="Mobile Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#0E0C15]/95 backdrop-blur-md border-t border-white/[0.08] grid grid-cols-5 items-center"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(4rem+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] bg-[#0E0C15]/95 backdrop-blur-md border-t border-white/[0.08] grid grid-cols-5 items-center"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -852,6 +926,7 @@ export default function App() {
         onClose={() => setGeminiBotOpen(false)}
         characters={allCharacters}
         preferredLanguage={preferences?.preferredLanguage || 'auto'}
+        isAdmin={isAdmin}
         onStartCharacterChat={(c) => void handleStartCharacterChat(c)}
       />
     </div>

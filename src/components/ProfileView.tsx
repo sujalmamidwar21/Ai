@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   Brain,
   Heart,
   LogOut,
+  RefreshCw,
   Save,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -19,6 +22,7 @@ import type {
   UserProfile,
 } from '../types/story';
 import { IMAGINE_STYLE_PRESETS } from '../data/characters';
+import { formatClientApiError, type ApiDiagnosticsSnapshot } from '../utils/geminiResilience';
 import { CharacterPortrait } from './CharacterPortrait';
 
 interface ProfileViewProps {
@@ -28,6 +32,8 @@ interface ProfileViewProps {
   favourites: FavouriteItem[];
   characters: Character[];
   isCloudSignedIn: boolean;
+  isAdmin?: boolean;
+  getAdminToken?: () => Promise<string | null>;
   onSaveProfile: (next: UserProfile) => Promise<void>;
   onSavePreferences: (next: UserPreferences) => Promise<void>;
   onDeleteMemory: (memoryId: string) => Promise<void>;
@@ -44,6 +50,8 @@ export function ProfileView({
   favourites,
   characters,
   isCloudSignedIn,
+  isAdmin = false,
+  getAdminToken,
   onSaveProfile,
   onSavePreferences,
   onDeleteMemory,
@@ -59,6 +67,73 @@ export function ProfileView({
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Admin-only API Diagnostics state
+  const [diagnostics, setDiagnostics] = useState<ApiDiagnosticsSnapshot | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagTesting, setDiagTesting] = useState(false);
+  const [diagNotice, setDiagNotice] = useState<string | null>(null);
+
+  const loadAdminDiagnostics = useCallback(async () => {
+    if (!isAdmin || !isCloudSignedIn || !getAdminToken) return;
+    setDiagLoading(true);
+    setDiagNotice(null);
+    try {
+      const token = await getAdminToken();
+      if (!token) return;
+      const res = await fetch('/api/admin/diagnostics', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json()) as { diagnostics?: ApiDiagnosticsSnapshot; error?: string };
+      if (!res.ok || !data.diagnostics) {
+        throw new Error(data.error || 'Could not load diagnostics.');
+      }
+      setDiagnostics(data.diagnostics);
+    } catch (err) {
+      setDiagNotice(err instanceof Error ? err.message : 'Diagnostics unavailable.');
+    } finally {
+      setDiagLoading(false);
+    }
+  }, [getAdminToken, isAdmin, isCloudSignedIn]);
+
+  const handleTestApiConnection = async () => {
+    if (!isAdmin || !isCloudSignedIn || !getAdminToken) return;
+    setDiagTesting(true);
+    setDiagNotice(null);
+    try {
+      const token = await getAdminToken();
+      if (!token) return;
+      const res = await fetch('/api/admin/diagnostics/test', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        testedModel?: string;
+        replyPreview?: string;
+        error?: string;
+        diagnostics?: ApiDiagnosticsSnapshot;
+      };
+      if (data.diagnostics) {
+        setDiagnostics(data.diagnostics);
+      }
+      if (!res.ok || !data.ok) {
+        setDiagNotice(data.error || 'API connection test failed.');
+      } else {
+        setDiagNotice(`Connected cleanly to ${data.testedModel} (${data.replyPreview || 'OK'}).`);
+      }
+    } catch (err) {
+      setDiagNotice(err instanceof Error ? err.message : 'Connection test failed.');
+    } finally {
+      setDiagTesting(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isAdmin && isCloudSignedIn) {
+      void loadAdminDiagnostics();
+    }
+  }, [isAdmin, isCloudSignedIn, loadAdminDiagnostics]);
 
   const handleImagineProfile = async () => {
     if (!imaginePrompt.trim()) {
@@ -87,9 +162,14 @@ export function ProfileView({
           accentColor?: string;
         };
         error?: string;
+        code?: string;
+        adminDetail?: string;
       };
       if (!res.ok || !data.imagined) {
-        throw new Error(data.error || 'Could not imagine your profile right now.');
+        throw Object.assign(new Error(data.error || 'Could not imagine your profile right now.'), {
+          code: data.code,
+          adminDetail: data.adminDetail,
+        });
       }
 
       const validStyle: ImagineStyle =
@@ -110,7 +190,14 @@ export function ProfileView({
       await onSaveProfile(updated);
       setNotice('Your imagined profile persona is saved—every female character now recognizes it!');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Imagine request failed.');
+      const apiErr = err as { code?: string; adminDetail?: string };
+      setErrorMsg(
+        formatClientApiError(err, {
+          isAdmin,
+          code: apiErr?.code,
+          adminDetail: apiErr?.adminDetail,
+        }),
+      );
     } finally {
       setImagining(false);
     }
@@ -541,6 +628,139 @@ export function ProfileView({
           )}
         </section>
       </div>
+
+      {/* Administrator-Only API Diagnostics (Hidden from Regular Users) */}
+      {isAdmin && isCloudSignedIn && (
+        <section
+          data-testid="admin-diagnostics-section"
+          className="rounded-3xl bg-[#13111C] border border-fuchsia-500/25 p-6 space-y-5"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <Activity className="w-6 h-6 text-fuchsia-400 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="font-display text-2xl font-semibold text-white">
+                  API Diagnostics (Admin Only)
+                </h2>
+                <p className="text-xs text-[#A99FB8] mt-0.5">
+                  Visible exclusively to the verified administrator account. API keys are never displayed or transmitted.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={diagLoading}
+                onClick={() => void loadAdminDiagnostics()}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-white flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${diagLoading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                disabled={diagTesting}
+                onClick={() => void handleTestApiConnection()}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-gradient-to-r from-fuchsia-600 to-rose-500 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
+              >
+                {diagTesting ? 'Testing Gemini...' : 'Test API Connection'}
+              </button>
+            </div>
+          </div>
+
+          {diagNotice && (
+            <p
+              role="status"
+              className="text-xs text-[#F2E6FF] bg-fuchsia-950/40 border border-fuchsia-500/30 rounded-xl p-3"
+            >
+              {diagNotice}
+            </p>
+          )}
+
+          {diagnostics && (
+            <>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="rounded-2xl bg-[#191625] border border-white/[0.07] p-3.5 space-y-1">
+                  <p className="text-[#9A8FB0]">Connection Status</p>
+                  <p className="text-sm font-semibold text-white capitalize">
+                    {diagnostics.connectionStatus.replace('_', ' ')}
+                  </p>
+                  <p className="text-[11px] text-[#C6BCD4]">{diagnostics.apiKeyStatusLabel}</p>
+                </div>
+
+                <div className="rounded-2xl bg-[#191625] border border-white/[0.07] p-3.5 space-y-1">
+                  <p className="text-[#9A8FB0]">Active &amp; Fallback Models</p>
+                  <p className="text-sm font-semibold text-[#F0ABFC] truncate">
+                    {diagnostics.currentModel}
+                  </p>
+                  <p className="text-[11px] text-[#C6BCD4] truncate">
+                    Fallback: {diagnostics.fallbackModel}
+                  </p>
+                </div>
+
+                <div className="rounded-2xl bg-[#191625] border border-white/[0.07] p-3.5 space-y-1">
+                  <p className="text-[#9A8FB0]">Last Request Metrics</p>
+                  <p className="text-sm font-semibold text-white tabular-nums">
+                    {diagnostics.lastRequestStatus.toUpperCase()}
+                    {diagnostics.lastHttpStatus ? ` · HTTP ${diagnostics.lastHttpStatus}` : ''}
+                  </p>
+                  <p className="text-[11px] text-[#C6BCD4] tabular-nums">
+                    {diagnostics.lastDurationMs !== null ? `${diagnostics.lastDurationMs} ms` : '—'} ·{' '}
+                    {diagnostics.lastRetryCount} retries
+                  </p>
+                </div>
+
+                <div className="rounded-2xl bg-[#191625] border border-white/[0.07] p-3.5 space-y-1">
+                  <p className="text-[#9A8FB0]">Token Usage &amp; Limits</p>
+                  <p className="text-sm font-semibold text-white tabular-nums">
+                    {diagnostics.lastTokenUsage?.totalTokens
+                      ? `${diagnostics.lastTokenUsage.totalTokens} tokens`
+                      : 'No usage yet'}
+                  </p>
+                  <p className="text-[11px] text-[#C6BCD4] tabular-nums">
+                    429s: {diagnostics.rateLimitErrorsCount} · Quota: {diagnostics.quotaErrorsCount}
+                  </p>
+                </div>
+              </div>
+
+              {(diagnostics.modelConfigWarning || diagnostics.lastErrorMessage) && (
+                <div className="rounded-2xl bg-amber-950/40 border border-amber-500/30 p-3.5 flex items-start gap-2.5 text-xs text-amber-200">
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                  <div className="space-y-1">
+                    {diagnostics.modelConfigWarning && <p>{diagnostics.modelConfigWarning}</p>}
+                    {diagnostics.lastErrorMessage && (
+                      <p>
+                        Last Error ({diagnostics.lastErrorCode || 'ERR'}): {diagnostics.lastErrorMessage}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {diagnostics.recentEvents.length > 0 && (
+                <div className="rounded-2xl bg-[#191625] border border-white/[0.06] p-3.5 space-y-2">
+                  <p className="text-xs font-semibold text-white">Recent Server Gemini Events</p>
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto text-[11px] font-mono text-[#C6BCD4]">
+                    {diagnostics.recentEvents.map((ev) => (
+                      <div key={ev.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.05] pb-1">
+                        <span className="truncate">
+                          {ev.endpoint} · {ev.model}
+                          {ev.usedFallback ? ' (fallback)' : ''}
+                        </span>
+                        <span className={ev.status === 'success' ? 'text-emerald-300' : 'text-rose-300'}>
+                          HTTP {ev.httpStatus} · {ev.durationMs}ms · {ev.retryCount}r
+                          {ev.errorCode ? ` [${ev.errorCode}]` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
     </div>
   );
 }

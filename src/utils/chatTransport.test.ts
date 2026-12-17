@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeRetryDelayMs,
+  isClientTransportDrop,
   isTransientError,
   normalizeConversationContents,
   parseSseBuffer,
@@ -53,13 +54,23 @@ test('parseSseBuffer parses multiple chunks, ignores heartbeats, and preserves i
   assert.equal(remainder, 'data: {"chunk":"incomp');
 });
 
-test('isTransientError classifies retryable network/5xx/429 errors vs non-retryable auth errors', () => {
+test('isTransientError classifies retryable network/5xx/429 errors vs non-retryable quota/auth errors', () => {
   assert.equal(isTransientError(new Error('503 Service Unavailable')), true);
   assert.equal(isTransientError(new Error('429 RESOURCE_EXHAUSTED')), true);
   assert.equal(isTransientError(new Error('fetch failed: ECONNRESET')), true);
+  assert.equal(isTransientError(new Error('429 You exceeded your current quota')), false);
+  assert.equal(isTransientError(new Error('AI service usage limit reached')), false);
   assert.equal(isTransientError(new Error('403 PERMISSION_DENIED')), false);
   assert.equal(isTransientError(new Error('API_KEY_INVALID')), false);
   assert.equal(isTransientError(new Error('GEMINI_API_KEY is not configured')), false);
+});
+
+test('isClientTransportDrop only retries pure browser network drops and avoids amplifying 429 or quota errors', () => {
+  assert.equal(isClientTransportDrop(new TypeError('Failed to fetch')), true);
+  assert.equal(isClientTransportDrop(new Error('NetworkError when attempting to fetch resource')), true);
+  assert.equal(isClientTransportDrop(new Error('429 AI is currently busy')), false);
+  assert.equal(isClientTransportDrop(new Error('AI service usage limit reached')), false);
+  assert.equal(isClientTransportDrop(new Error('Please wait for the current reply')), false);
 });
 
 test('computeRetryDelayMs grows exponentially and respects max cap', () => {

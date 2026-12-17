@@ -1,13 +1,26 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { MessageCircle, Send, Sparkles, Square, X } from 'lucide-react';
 import type { Character, SupportedLanguage } from '../types/story';
-import { isTransientError, parseSseBuffer } from '../utils/chatTransport';
+import { isClientTransportDrop, parseSseBuffer } from '../utils/chatTransport';
+import { formatClientApiError } from '../utils/geminiResilience';
+
+class BotApiError extends Error {
+  code?: string;
+  adminDetail?: string;
+
+  constructor(message: string, code?: string, adminDetail?: string) {
+    super(message);
+    this.code = code;
+    this.adminDetail = adminDetail;
+  }
+}
 
 interface GeminiChatbotDrawerProps {
   open: boolean;
   onClose: () => void;
   characters: Character[];
   preferredLanguage: SupportedLanguage;
+  isAdmin?: boolean;
   onStartCharacterChat: (character: Character) => void;
 }
 
@@ -22,6 +35,7 @@ export function GeminiChatbotDrawer({
   onClose,
   characters,
   preferredLanguage,
+  isAdmin = false,
   onStartCharacterChat,
 }: GeminiChatbotDrawerProps) {
   const [messages, setMessages] = useState<BotMsg[]>([
@@ -37,6 +51,7 @@ export function GeminiChatbotDrawer({
   const [errorText, setErrorText] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const lockRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -52,20 +67,25 @@ export function GeminiChatbotDrawer({
     abortRef.current?.abort();
   };
 
-  const handleSend = async (e?: FormEvent, presetPrompt?: string) => {
-    e?.preventDefault();
-    const text = (presetPrompt ?? input).trim();
-    if (!text || streaming) return;
+  const runBotReply = async (historySnapshot: BotMsg[], userText: string) => {
+    if (lockRef.current) return;
+    lockRef.current = true;
 
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const userMsg: BotMsg = { id: `u_${Date.now()}`, role: 'user', text };
-    const botId = `m_${Date.now() + 1}`;
-    const priorHistory = messages.map((m) => ({ role: m.role, text: m.text }));
-    setMessages([...messages, userMsg, { id: botId, role: 'model', text: '' }]);
-    setInput('');
+    const botId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const requestId = `bot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const priorTurns =
+      historySnapshot.length > 0 &&
+      historySnapshot[historySnapshot.length - 1].role === 'user' &&
+      historySnapshot[historySnapshot.length - 1].text.trim() === userText.trim()
+        ? historySnapshot.slice(0, -1)
+        : historySnapshot;
+
+    const priorHistory = priorTurns.slice(-10).map((m) => ({ role: m.role, text: m.text }));
+    setMessages([...historySnapshot, { id: botId, role: 'model', text: '' }]);
     setStreaming(true);
     setErrorText(null);
 
@@ -77,8 +97,9 @@ export function GeminiChatbotDrawer({
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
+          requestId,
           history: priorHistory,
-          message: text,
+          message: userText,
           language: preferredLanguage,
           activeCharacterContext: selectedChar
             ? `${selectedChar.name} (${selectedChar.title}, ${selectedChar.category}, personality: ${selectedChar.personality})`
@@ -87,8 +108,16 @@ export function GeminiChatbotDrawer({
       });
 
       if (!res.ok || !res.body) {
-        const errData = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || 'Gemini Chatbot could not respond right now.');
+        const errData = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          code?: string;
+          adminDetail?: string;
+        };
+        throw new BotApiError(
+          errData.error || `HTTP ${res.status} error from Gemini Chatbot.`,
+          errData.code,
+          errData.adminDetail,
+        );
       }
 
       const reader = res.body.getReader();
@@ -112,7 +141,9 @@ export function GeminiChatbotDrawer({
         const { events, remainder } = parseSseBuffer(buffer);
         buffer = remainder;
         for (const payload of events) {
-          if (payload.error) throw new Error(payload.error);
+          if (payload.error) {
+            throw new BotApiError(payload.error, payload.code, payload.adminDetail);
+          }
           if (payload.chunk) {
             assembled += payload.chunk;
             flush(false);
@@ -123,7 +154,9 @@ export function GeminiChatbotDrawer({
       if (buffer.trim()) {
         const { events } = parseSseBuffer(`${buffer}\n\n`);
         for (const payload of events) {
-          if (payload.error) throw new Error(payload.error);
+          if (payload.error) {
+            throw new BotApiError(payload.error, payload.code, payload.adminDetail);
+          }
           if (payload.chunk) assembled += payload.chunk;
         }
       }
@@ -138,28 +171,58 @@ export function GeminiChatbotDrawer({
           break;
         } catch (attemptErr) {
           if (controller.signal.aborted) break;
-          if (attempt === 0 && !assembled && isTransientError(attemptErr)) {
-            await new Promise((r) => setTimeout(r, 320));
+          if (attempt === 0 && !assembled && isClientTransportDrop(attemptErr)) {
+            await new Promise((r) => setTimeout(r, 350));
             continue;
           }
           throw attemptErr;
         }
       }
-      if (!assembled) {
-        setMessages((prev) => prev.filter((m) => !(m.id === botId && !m.text)));
+      if (!assembled.trim()) {
+        throw new BotApiError('No response received. Please try again.', 'EMPTY_RESPONSE');
       }
     } catch (err) {
       if (!controller.signal.aborted) {
-        const msg = err instanceof Error ? err.message : 'Streaming failed.';
-        setErrorText(msg);
+        const apiErr = err as BotApiError;
+        setErrorText(
+          formatClientApiError(err, {
+            isAdmin,
+            code: apiErr?.code,
+            adminDetail: apiErr?.adminDetail,
+          }),
+        );
       }
-      setMessages((prev) => prev.filter((m) => !(m.id === botId && !m.text)));
+      setMessages((prev) => prev.filter((m) => !(m.id === botId && !m.text.trim())));
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
+      lockRef.current = false;
       setStreaming(false);
     }
+  };
+
+  const handleSend = async (e?: FormEvent, presetPrompt?: string) => {
+    e?.preventDefault();
+    const text = (presetPrompt ?? input).trim();
+    if (!text || streaming || lockRef.current) return;
+
+    const userMsg: BotMsg = { id: `u_${Date.now()}`, role: 'user', text };
+    const nextHistory = [...messages, userMsg];
+    setMessages(nextHistory);
+    setInput('');
+    await runBotReply(nextHistory, text);
+  };
+
+  const handleRetryLast = async () => {
+    if (streaming || lockRef.current) return;
+    const lastUserIdx = [...messages].reverse().findIndex((m) => m.role === 'user');
+    if (lastUserIdx === -1) return;
+    const actualIdx = messages.length - 1 - lastUserIdx;
+    const lastUserMsg = messages[actualIdx];
+    const trimmed =
+      messages[messages.length - 1].role === 'model' ? messages.slice(0, -1) : [...messages];
+    await runBotReply(trimmed, lastUserMsg.text);
   };
 
   return (
@@ -247,9 +310,21 @@ export function GeminiChatbotDrawer({
             </div>
           ))}
           {errorText && (
-            <p role="alert" className="text-xs text-rose-300 bg-rose-950/60 border border-rose-500/30 rounded-xl p-3">
-              {errorText}
-            </p>
+            <div
+              role="alert"
+              data-testid="chatbot-error-banner"
+              className="text-xs text-rose-200 bg-rose-950/60 border border-rose-500/35 rounded-xl p-3 flex items-center justify-between gap-2.5"
+            >
+              <span>{errorText}</span>
+              <button
+                type="button"
+                data-testid="chatbot-retry-button"
+                onClick={() => void handleRetryLast()}
+                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium shrink-0"
+              >
+                Retry
+              </button>
+            </div>
           )}
           <div ref={endRef} />
         </div>

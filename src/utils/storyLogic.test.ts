@@ -4,14 +4,17 @@ import { DEFAULT_FEMALE_CHARACTERS } from '../data/characters';
 import { CURATED_STORIES, ALL_STORY_ENDINGS } from '../data/stories';
 import {
   buildCharacterSystemPrompt,
+  computeNextChapter,
   computeRelationshipStatus,
   detectLanguage,
   filterAndSearchCharacters,
+  filterCharacterMemories,
   parseBoundedTagList,
   sanitizeDialogueOnly,
   sanitizeSoundtrack,
   sanitizeStreamingDialoguePreview,
   selectRelevantMemories,
+  shouldTriggerPostTurnMemory,
   STRICT_DIALOGUE_SYSTEM_INSTRUCTION,
   validateCustomCharacterInput,
 } from './storyLogic';
@@ -241,4 +244,92 @@ test('sanitizeSoundtrack clamps tempo and filters invalid melody tokens', () => 
   );
   assert.equal(track.tempo, 180);
   assert.deepEqual(track.melody, ['A4', 'C5']);
+});
+
+test('filterCharacterMemories isolates solo character memories from other characters and curated stories', () => {
+  const allMemories = [
+    {
+      id: 'mem_aanya_solo',
+      userId: 'u1',
+      characterId: 'aanya',
+      conversationId: 'conv_aanya_1',
+      category: 'promise' as const,
+      title: 'Coffee date',
+      content: 'Met at Bandra cafe',
+      importance: 4,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'mem_kiara_solo',
+      userId: 'u1',
+      characterId: 'kiara',
+      conversationId: 'conv_kiara_1',
+      category: 'event' as const,
+      title: 'Concert',
+      content: 'Acoustic show',
+      importance: 4,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'mem_story_1',
+      userId: 'u1',
+      characterId: 'aanya',
+      conversationId: 'storyconv_rain_1',
+      category: 'timeline' as const,
+      title: 'Story Chapter 2',
+      content: 'Shared umbrella in story',
+      importance: 5,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+  ];
+
+  const aanyaSolo = filterCharacterMemories(allMemories, {
+    id: 'conv_aanya_1',
+    characterId: 'aanya',
+  });
+  assert.deepEqual(aanyaSolo.map((m) => m.id), ['mem_aanya_solo']);
+
+  const storyOnly = filterCharacterMemories(allMemories, {
+    id: 'storyconv_rain_1',
+    characterId: 'aanya',
+    storyId: 'rain_story',
+    isMultiCharacter: true,
+    participantIds: ['aanya', 'kiara'],
+  });
+  assert.deepEqual(storyOnly.map((m) => m.id), ['mem_story_1']);
+});
+
+test('computeNextChapter progresses consistently and shouldTriggerPostTurnMemory triggers on turn 1 and even user turns', () => {
+  assert.equal(computeNextChapter(1, 5, 4), 1);
+  assert.equal(computeNextChapter(1, 5, 8), 2);
+  assert.equal(computeNextChapter(3, 5, 8), 3);
+  assert.equal(computeNextChapter(3, 4, 99), 4);
+
+  assert.equal(
+    shouldTriggerPostTurnMemory([{ role: 'assistant' }, { role: 'user' }]),
+    true,
+  );
+  assert.equal(
+    shouldTriggerPostTurnMemory([
+      { role: 'assistant' },
+      { role: 'user' },
+      { role: 'assistant' },
+      { role: 'user' },
+    ]),
+    true,
+  );
+  assert.equal(
+    shouldTriggerPostTurnMemory([
+      { role: 'assistant' },
+      { role: 'user' },
+      { role: 'assistant' },
+      { role: 'user' },
+      { role: 'assistant' },
+      { role: 'user' },
+    ]),
+    false,
+  );
 });

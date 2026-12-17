@@ -72,6 +72,11 @@ export interface ParsedSseEvent {
   chunk?: string;
   done?: boolean;
   error?: string;
+  code?: string;
+  adminDetail?: string;
+  retryAfterMs?: number | null;
+  partial?: boolean;
+  fallbackMode?: 'streaming' | 'non-streaming';
   model?: string;
 }
 
@@ -117,6 +122,7 @@ export function parseSseBuffer(buffer: string): {
 
 /**
  * Identifies transient network/upstream errors that are safe to retry with backoff.
+ * Never retries exhausted daily/monthly quotas, invalid keys, or invalid models.
  */
 export function isTransientError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
@@ -125,9 +131,17 @@ export function isTransientError(err: unknown): boolean {
     msg.includes('api_key_invalid') ||
     msg.includes('permission_denied') ||
     msg.includes('gemini_api_key is not configured') ||
+    msg.includes('exceeded your current quota') ||
+    msg.includes('quota exhausted') ||
+    msg.includes('usage limit reached') ||
+    msg.includes('daily limit') ||
+    msg.includes('monthly') ||
+    msg.includes('not_found') ||
+    msg.includes('safety') ||
     msg.includes('400') ||
     msg.includes('401') ||
-    msg.includes('403')
+    msg.includes('403') ||
+    msg.includes('404')
   ) {
     return false;
   }
@@ -147,6 +161,35 @@ export function isTransientError(err: unknown): boolean {
     msg.includes('socket hang up') ||
     msg.includes('fetch failed') ||
     msg.includes('network')
+  );
+}
+
+/**
+ * Client-side retry gate: only retry pure browser-to-server transport drops BEFORE
+ * any response chunk arrived. Never amplify server-already-retried 429 or quota errors.
+ */
+export function isClientTransportDrop(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  if (!msg) return false;
+  if (
+    msg.includes('429') ||
+    msg.includes('busy') ||
+    msg.includes('quota') ||
+    msg.includes('usage limit') ||
+    msg.includes('rate limit') ||
+    msg.includes('already being generated') ||
+    msg.includes('api key') ||
+    msg.includes('configuration') ||
+    msg.includes('safety')
+  ) {
+    return false;
+  }
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed') ||
+    msg.includes('err_network')
   );
 }
 

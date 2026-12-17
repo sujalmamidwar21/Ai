@@ -190,6 +190,63 @@ export function computeRelationshipStatus(score: number): string {
   return 'Soulmate Forever';
 }
 
+/**
+ * Isolates long-term memories per character or curated story so switching characters
+ * or switching between solo chats and curated stories never cross-contaminates context.
+ */
+export function filterCharacterMemories(
+  memories: CharacterMemory[],
+  conversation: {
+    id: string;
+    characterId: string;
+    storyId?: string;
+    isMultiCharacter?: boolean;
+    participantIds?: string[];
+  },
+): CharacterMemory[] {
+  if (conversation.storyId) {
+    return memories.filter(
+      (m) =>
+        m.conversationId === conversation.id ||
+        (!m.conversationId &&
+          (m.characterId === conversation.characterId ||
+            Boolean(conversation.participantIds?.includes(m.characterId)))),
+    );
+  }
+
+  return memories.filter(
+    (m) =>
+      m.conversationId === conversation.id ||
+      (m.characterId === conversation.characterId &&
+        (!m.conversationId || !m.conversationId.startsWith('storyconv_'))),
+  );
+}
+
+/**
+ * Computes consistent monotonic chapter progression across ChatView & StoriesView.
+ */
+export function computeNextChapter(
+  currentChapter: number,
+  totalChapters: number,
+  messageCount: number,
+): number {
+  const safeTotal = Math.max(1, totalChapters || 10);
+  const milestoneChapter = Math.floor(Math.max(0, messageCount) / 8) + 1;
+  return Math.max(1, Math.min(safeTotal, Math.max(currentChapter || 1, milestoneChapter)));
+}
+
+/**
+ * Triggers automatic memory extraction on the 1st user turn and every 2 user turns thereafter.
+ * (Fixes the old parity bug where `nextCount % 2 === 0` stayed perpetually false because
+ *  1 intro + N user + N assistant = 1 + 2N was always odd.)
+ */
+export function shouldTriggerPostTurnMemory(
+  messages: Array<{ role: string }>,
+): boolean {
+  const userTurns = messages.filter((m) => m.role === 'user').length;
+  return userTurns === 1 || (userTurns > 1 && userTurns % 2 === 0);
+}
+
 export function filterAndSearchCharacters(
   characters: Character[],
   opts: {

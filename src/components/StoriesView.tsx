@@ -14,6 +14,7 @@ import type { Character, Soundtrack, StoryProgress, StoryScenario } from '../typ
 import { ALL_STORY_ENDINGS } from '../data/stories';
 import { CATEGORY_META } from '../data/characters';
 import { sanitizeSoundtrack } from '../utils/storyLogic';
+import { formatClientApiError } from '../utils/geminiResilience';
 import { soundtrackSynth } from '../utils/soundtrackEngine';
 import { CharacterPortrait } from './CharacterPortrait';
 
@@ -24,6 +25,7 @@ interface StoriesViewProps {
   soundtracks: Soundtrack[];
   currentUserId: string;
   initialSubTab?: 'stories' | 'music';
+  isAdmin?: boolean;
   onStartStory: (story: StoryScenario, chapterNumber?: number) => void;
   onSaveSoundtrack: (track: Soundtrack) => Promise<void>;
   onDeleteSoundtrack: (trackId: string) => Promise<void>;
@@ -45,6 +47,7 @@ export function StoriesView({
   soundtracks,
   currentUserId,
   initialSubTab = 'stories',
+  isAdmin = false,
   onStartStory,
   onSaveSoundtrack,
   onDeleteSoundtrack,
@@ -99,9 +102,17 @@ export function StoriesView({
           imageMimeType: imageBase64 ? imageMimeType : undefined,
         }),
       });
-      const data = (await res.json()) as { composition?: Partial<Soundtrack>; error?: string };
+      const data = (await res.json()) as {
+        composition?: Partial<Soundtrack>;
+        error?: string;
+        code?: string;
+        adminDetail?: string;
+      };
       if (!res.ok || !data.composition) {
-        throw new Error(data.error || 'Could not compose soundtrack.');
+        throw Object.assign(new Error(data.error || 'Could not compose soundtrack.'), {
+          code: data.code,
+          adminDetail: data.adminDetail,
+        });
       }
       const track = sanitizeSoundtrack(
         data.composition,
@@ -113,7 +124,14 @@ export function StoriesView({
       setPlayingTrackId(track.id);
       soundtrackSynth.play(track, () => setPlayingTrackId(null));
     } catch (err) {
-      setMusicError(err instanceof Error ? err.message : 'Music generation failed.');
+      const apiErr = err as { code?: string; adminDetail?: string };
+      setMusicError(
+        formatClientApiError(err, {
+          isAdmin,
+          code: apiErr?.code,
+          adminDetail: apiErr?.adminDetail,
+        }),
+      );
     } finally {
       setComposing(false);
     }

@@ -34,16 +34,31 @@ import type {
 import { ALL_STORY_ENDINGS } from '../data/stories';
 import {
   buildCharacterSystemPrompt,
+  computeNextChapter,
   computeRelationshipStatus,
   detectLanguage,
+  filterCharacterMemories,
   sanitizeDialogueOnly,
   sanitizeStreamingDialoguePreview,
   selectRelevantMemories,
+  shouldTriggerPostTurnMemory,
 } from '../utils/storyLogic';
-import { isTransientError, parseSseBuffer } from '../utils/chatTransport';
+import { isClientTransportDrop, parseSseBuffer } from '../utils/chatTransport';
+import { formatClientApiError } from '../utils/geminiResilience';
 import { soundtrackSynth } from '../utils/soundtrackEngine';
 import { safeId } from '../services/storyStore';
 import { CharacterPortrait } from './CharacterPortrait';
+
+class ChatApiError extends Error {
+  code?: string;
+  adminDetail?: string;
+
+  constructor(message: string, code?: string, adminDetail?: string) {
+    super(message);
+    this.code = code;
+    this.adminDetail = adminDetail;
+  }
+}
 
 interface ChatViewProps {
   conversation: Conversation;
@@ -54,6 +69,7 @@ interface ChatViewProps {
   soundtracks: Soundtrack[];
   profile: UserProfile;
   preferences: UserPreferences;
+  isAdmin?: boolean;
   onBack: () => void;
   onPersistMessage: (msg: ChatMessage) => Promise<void>;
   onUpdateMessageContent: (messageId: string, content: string) => Promise<void>;
@@ -138,6 +154,7 @@ export function ChatView({
   soundtracks,
   profile,
   preferences,
+  isAdmin = false,
   onBack,
   onPersistMessage,
   onUpdateMessageContent,
@@ -192,6 +209,10 @@ export function ChatView({
   const endRef = useRef<HTMLDivElement | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const postTurnAbortRef = useRef<AbortController | null>(null);
+  const inFlightLockRef = useRef(false);
+  const deletedIdsRef = useRef<Set<string>>(new Set());
+  const latestConvRef = useRef(conversation);
+  latestConvRef.current = conversation;
 
   const activeConvIdRef = useRef(conversation.id);
 
@@ -200,17 +221,22 @@ export function ChatView({
       activeConvIdRef.current = conversation.id;
       streamAbortRef.current?.abort();
       postTurnAbortRef.current?.abort();
+      inFlightLockRef.current = false;
+      deletedIdsRef.current.clear();
       setLocalMessages(messages);
       setStreamError(null);
       return;
     }
-    if (!streamAbortRef.current) {
+    if (!streamAbortRef.current && !inFlightLockRef.current) {
       setLocalMessages((prev) => {
-        if (messages.length === 0 && prev.length > 0) return messages;
+        const filteredProps = messages.filter((m) => !deletedIdsRef.current.has(m.id));
+        if (filteredProps.length === 0 && prev.length > 0) return filteredProps;
         // Keep optimistic messages that haven't finished persisting yet
-        const propIds = new Set(messages.map((m) => m.id));
-        const pendingLocal = prev.filter((m) => !propIds.has(m.id));
-        return pendingLocal.length > 0 ? [...messages, ...pendingLocal] : messages;
+        const propIds = new Set(filteredProps.map((m) => m.id));
+        const pendingLocal = prev.filter(
+          (m) => !propIds.has(m.id) && !deletedIdsRef.current.has(m.id) && Boolean(m.content?.trim()),
+        );
+        return pendingLocal.length > 0 ? [...filteredProps, ...pendingLocal] : filteredProps;
       });
     }
   }, [conversation.id, messages]);
@@ -227,11 +253,7 @@ export function ChatView({
     };
   }, []);
 
-  const relevantMemories = memories.filter(
-    (m) =>
-      m.characterId === conversation.characterId ||
-      conversation.participantIds.includes(m.characterId),
-  );
+  const relevantMemories = filterCharacterMemories(memories, conversation);
 
   const handleStopStreaming = () => {
     streamAbortRef.current?.abort();
@@ -244,22 +266,29 @@ export function ChatView({
     lang: string;
     includeMemory: boolean;
   }) => {
+    // Skip redundant low-value background call for trivial acks when memory extraction isn't needed
+    if (!params.includeMemory && params.userText.trim().length < 4) {
+      return;
+    }
+
     postTurnAbortRef.current?.abort();
     const controller = new AbortController();
     postTurnAbortRef.current = controller;
 
     try {
+      const convSnapshot = latestConvRef.current;
       const res = await fetch('/api/chat/post-turn', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
+          conversationId: convSnapshot.id,
           characterName: params.charName,
           userMessage: params.userText,
           lastAssistantMessage: params.assistantText,
           language: params.lang,
           includeMemory: params.includeMemory,
-          currentRelationshipScore: conversation.relationshipScore,
+          currentRelationshipScore: convSnapshot.relationshipScore,
         }),
       });
       if (!res.ok) return;
@@ -284,7 +313,7 @@ export function ChatView({
 
       const delta = Number(mem.relationshipDelta || 0);
       if (delta !== 0) {
-        const nextScore = Math.max(0, Math.min(100, conversation.relationshipScore + delta));
+        const nextScore = Math.max(0, Math.min(100, latestConvRef.current.relationshipScore + delta));
         void onUpdateConversation({
           relationshipScore: nextScore,
           relationshipStatus: computeRelationshipStatus(nextScore),
@@ -318,6 +347,9 @@ export function ChatView({
     userText: string,
     detectedLang: Exclude<SupportedLanguage, 'auto'>,
   ) => {
+    if (inFlightLockRef.current) return;
+    inFlightLockRef.current = true;
+
     // Cancel any older background post-turn call so active reply has full priority
     postTurnAbortRef.current?.abort();
     streamAbortRef.current?.abort();
@@ -329,6 +361,7 @@ export function ChatView({
     setStreamError(null);
 
     const assistantId = safeId('msg');
+    const requestId = safeId('req');
     const placeholder: ChatMessage = {
       id: assistantId,
       conversationId: conversation.id,
@@ -371,7 +404,7 @@ export function ChatView({
         ? historyMsgs.slice(0, -1)
         : historyMsgs;
 
-    const historyPayload = priorTurns.slice(-14).map((m) => ({
+    const historyPayload = priorTurns.slice(-12).map((m) => ({
       role: m.role === 'user' ? ('user' as const) : ('model' as const),
       text: m.content,
     }));
@@ -385,6 +418,8 @@ export function ChatView({
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
+          conversationId: conversation.id,
+          requestId,
           systemInstruction,
           history: historyPayload,
           message: userText,
@@ -392,8 +427,16 @@ export function ChatView({
       });
 
       if (!res.ok || !res.body) {
-        const errObj = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errObj.error || 'AI STORY could not stream a response.');
+        const errObj = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          code?: string;
+          adminDetail?: string;
+        };
+        throw new ChatApiError(
+          errObj.error || `HTTP ${res.status} error from AI service.`,
+          errObj.code,
+          errObj.adminDetail,
+        );
       }
 
       const reader = res.body.getReader();
@@ -419,7 +462,9 @@ export function ChatView({
         const { events, remainder } = parseSseBuffer(buffer);
         buffer = remainder;
         for (const payload of events) {
-          if (payload.error) throw new Error(payload.error);
+          if (payload.error) {
+            throw new ChatApiError(payload.error, payload.code, payload.adminDetail);
+          }
           if (payload.chunk) {
             localAssembled += payload.chunk;
             assembled = localAssembled;
@@ -432,7 +477,9 @@ export function ChatView({
       if (buffer.trim()) {
         const { events } = parseSseBuffer(`${buffer}\n\n`);
         for (const payload of events) {
-          if (payload.error) throw new Error(payload.error);
+          if (payload.error) {
+            throw new ChatApiError(payload.error, payload.code, payload.adminDetail);
+          }
           if (payload.chunk) {
             localAssembled += payload.chunk;
             assembled = localAssembled;
@@ -446,7 +493,8 @@ export function ChatView({
 
     try {
       let finalText = '';
-      // Automatic 1-shot transparent retry if connection fails before any text arrives
+      // Client retries ONLY once on pure browser network drops before any chunks arrive;
+      // server-side manager handles Gemini 429/503 retries cleanly without amplifying load.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           finalText = await executeStreamAttempt();
@@ -456,8 +504,8 @@ export function ChatView({
             abortedByUser = true;
             break;
           }
-          if (attempt === 0 && !assembled && isTransientError(attemptErr)) {
-            await new Promise((r) => setTimeout(r, 320));
+          if (attempt === 0 && !assembled && isClientTransportDrop(attemptErr)) {
+            await new Promise((r) => setTimeout(r, 350));
             continue;
           }
           throw attemptErr;
@@ -482,10 +530,11 @@ export function ChatView({
 
       const cleanedFinalText = sanitizeDialogueOnly(finalText, allowedSpeakers);
       if (!cleanedFinalText) {
-        throw new Error('Empty response received from Gemini.');
+        throw new ChatApiError('No response received. Please try again.', 'EMPTY_RESPONSE');
       }
 
       // Unlock composer immediately so the user can keep chatting with zero lag
+      inFlightLockRef.current = false;
       setStreaming(false);
 
       const finalMsg: ChatMessage = { ...placeholder, content: cleanedFinalText };
@@ -493,9 +542,10 @@ export function ChatView({
         prev.map((m) => (m.id === assistantId ? finalMsg : m)),
       );
       const nextCount = historyMsgs.length + 1;
-      const nextChapter = Math.max(
+      const nextChapter = computeNextChapter(
         conversation.currentChapter,
-        Math.min(story?.chapters.length || 10, Math.floor(nextCount / 8) + 1),
+        story?.chapters.length || 10,
+        nextCount,
       );
 
       // Persist message & conversation metadata in parallel without blocking the UI
@@ -517,20 +567,38 @@ export function ChatView({
         userText,
         assistantText: cleanedFinalText,
         lang: detectedLang,
-        includeMemory: nextCount % 2 === 0,
+        includeMemory: shouldTriggerPostTurnMemory(historyMsgs),
       });
     } catch (err) {
       if (controller.signal.aborted) {
-        setLocalMessages(assembled.trim() ? [...historyMsgs, { ...placeholder, content: assembled.trim() }] : historyMsgs);
+        const partial = sanitizeDialogueOnly(
+          assembled.trim(),
+          participants.map((p) => p.name.replace(/\s*—.*$/, '').trim()),
+        );
+        if (partial) {
+          const partialMsg: ChatMessage = { ...placeholder, content: partial };
+          setLocalMessages([...historyMsgs, partialMsg]);
+          void onPersistMessage(partialMsg);
+        } else {
+          setLocalMessages(historyMsgs);
+        }
       } else {
-        const msg = err instanceof Error ? err.message : 'Failed to generate reply.';
-        setStreamError(msg);
+        const apiErr = err as ChatApiError;
+        setStreamError(
+          formatClientApiError(err, {
+            isAdmin,
+            code: apiErr?.code,
+            adminDetail: apiErr?.adminDetail,
+          }),
+        );
+        // Preserve user messages cleanly while removing empty assistant placeholder
         setLocalMessages(historyMsgs);
       }
     } finally {
       if (streamAbortRef.current === controller) {
         streamAbortRef.current = null;
       }
+      inFlightLockRef.current = false;
       setStreaming(false);
     }
   };
@@ -538,7 +606,7 @@ export function ChatView({
   const handleSend = async (e?: FormEvent, overrideText?: string) => {
     e?.preventDefault();
     const text = (overrideText ?? input).trim();
-    if (!text || streaming) return;
+    if (!text || streaming || inFlightLockRef.current) return;
 
     const detected =
       preferences.preferredLanguage === 'auto'
@@ -569,7 +637,7 @@ export function ChatView({
   };
 
   const handleRegenerate = async () => {
-    if (streaming) return;
+    if (streaming || inFlightLockRef.current) return;
     const lastUserIdx = [...localMessages].reverse().findIndex((m) => m.role === 'user');
     if (lastUserIdx === -1) return;
     const actualUserIdx = localMessages.length - 1 - lastUserIdx;
@@ -579,6 +647,7 @@ export function ChatView({
     const trimmed =
       lastMsg.role === 'assistant' ? localMessages.slice(0, -1) : [...localMessages];
     if (lastMsg.role === 'assistant') {
+      deletedIdsRef.current.add(lastMsg.id);
       void onDeleteMessage(lastMsg.id).catch(() => {});
     }
     const detected =
@@ -612,9 +681,14 @@ export function ChatView({
           languageHint: preferences.preferredLanguage,
         }),
       });
-      const data = (await res.json()) as { transcript?: string; error?: string };
+      const data = (await res.json()) as {
+        transcript?: string;
+        error?: string;
+        code?: string;
+        adminDetail?: string;
+      };
       if (!res.ok) {
-        throw new Error(data.error || 'Audio transcription failed.');
+        throw new ChatApiError(data.error || 'Audio transcription failed.', data.code, data.adminDetail);
       }
       if (data.transcript) {
         setInput((prev) => (prev ? `${prev} ${data.transcript}` : data.transcript || ''));
@@ -623,7 +697,14 @@ export function ChatView({
         setAudioNotice('No speech detected in audio.');
       }
     } catch (err) {
-      setAudioNotice(err instanceof Error ? err.message : 'Transcription error.');
+      const apiErr = err as ChatApiError;
+      setAudioNotice(
+        formatClientApiError(err, {
+          isAdmin,
+          code: apiErr?.code,
+          adminDetail: apiErr?.adminDetail,
+        }),
+      );
     } finally {
       setTranscribing(false);
     }
@@ -704,9 +785,12 @@ export function ChatView({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-128px)] sm:h-[calc(100dvh-116px)] lg:h-[calc(100dvh-92px)] rounded-none sm:rounded-3xl bg-[#110F19] border-y sm:border border-white/[0.08] overflow-hidden">
+    <div
+      data-testid="chat-root"
+      className="flex-1 min-h-0 w-full flex flex-col rounded-none sm:rounded-3xl bg-[#110F19] border-t border-b-0 sm:border border-white/[0.08] overflow-hidden"
+    >
       {/* Top Chat Header */}
-      <header className="px-3.5 sm:px-6 py-3 sm:py-3.5 border-b border-white/[0.08] bg-[#14111E] flex items-center justify-between gap-2.5 sm:gap-3 shrink-0">
+      <header className="px-3.5 sm:px-6 py-2.5 sm:py-3.5 border-b border-white/[0.08] bg-[#14111E] flex items-center justify-between gap-2.5 sm:gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
@@ -799,10 +883,13 @@ export function ChatView({
       )}
 
       {/* Main Chat Body + Optional Side Panel */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="relative flex-1 flex min-h-0 overflow-hidden">
         {/* Conversation Feed */}
-        <div className="flex-1 flex flex-col min-w-0">
-          <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 sm:py-5 space-y-4">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          <div
+            data-testid="chat-scroll-area"
+            className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 space-y-3.5"
+          >
             {localMessages.map((msg, idx) => {
               const isUser = msg.role === 'user';
               const isLastAssistant = !isUser && idx === localMessages.length - 1;
@@ -935,6 +1022,7 @@ export function ChatView({
                         type="button"
                         aria-label="Delete message"
                         onClick={() => {
+                          deletedIdsRef.current.add(msg.id);
                           setLocalMessages((prev) => prev.filter((m) => m.id !== msg.id));
                           void onDeleteMessage(msg.id).catch(() => {});
                         }}
@@ -951,13 +1039,15 @@ export function ChatView({
             {streamError && (
               <div
                 role="alert"
+                data-testid="chat-error-banner"
                 className="rounded-2xl bg-rose-950/60 border border-rose-500/35 px-4 py-3 text-xs text-rose-200 flex items-center justify-between gap-3"
               >
                 <span>{streamError}</span>
                 <button
                   type="button"
+                  data-testid="chat-retry-button"
                   onClick={() => void handleRegenerate()}
-                  className="px-3 py-1 rounded-lg bg-white/10 text-white font-medium shrink-0"
+                  className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium shrink-0"
                 >
                   Retry
                 </button>
@@ -967,15 +1057,18 @@ export function ChatView({
             <div ref={endRef} />
           </div>
 
-          {/* Suggested Replies (optional freedom — never forces fixed dialogue) */}
-          <div className="px-3 sm:px-6 py-2.5 border-t border-white/[0.06] flex items-center gap-2 overflow-x-auto no-scrollbar bg-[#13101D]">
+          {/* Suggested Replies (directly above message input) */}
+          <div
+            data-testid="chat-suggestions-bar"
+            className="shrink-0 px-3 sm:px-6 py-2 border-t border-white/[0.06] flex items-center gap-2 overflow-x-auto no-scrollbar bg-[#13101D]"
+          >
             {suggestions.map((sug, i) => (
               <button
                 key={`${sug}-${i}`}
                 type="button"
                 disabled={streaming}
                 onClick={() => void handleSend(undefined, sug)}
-                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-sm text-[#E7DDF2] whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
+                className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-sm text-[#E7DDF2] whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
               >
                 {sug}
               </button>
@@ -984,7 +1077,7 @@ export function ChatView({
 
           {/* Audio Transcribe Notice */}
           {(recording || transcribing || audioNotice) && (
-            <div className="px-3.5 sm:px-6 py-2 bg-[#191529] text-sm text-[#E3C8F2] flex items-center justify-between">
+            <div className="shrink-0 px-3.5 sm:px-6 py-2 bg-[#191529] text-sm text-[#E3C8F2] flex items-center justify-between">
               <span>
                 {recording
                   ? 'Listening via microphone... Click Stop to transcribe with Gemini 3.5 Transcribe.'
@@ -1002,8 +1095,9 @@ export function ChatView({
 
           {/* Message Input Bar + Live Mic + Audio Upload */}
           <form
+            data-testid="chat-input-form"
             onSubmit={(e) => void handleSend(e)}
-            className="px-3 py-3 sm:p-4 border-t border-white/[0.08] bg-[#14111E] flex items-center gap-2 shrink-0"
+            className="px-3 py-2.5 sm:p-3.5 border-t border-white/[0.08] bg-[#14111E] flex items-center gap-2 shrink-0"
           >
             <button
               type="button"
@@ -1060,7 +1154,7 @@ export function ChatView({
             ) : (
               <button
                 type="submit"
-                disabled={!input.trim()}
+                disabled={!input.trim() || streaming}
                 aria-label="Send message"
                 className="min-h-[48px] px-4 sm:px-5 rounded-xl bg-gradient-to-r from-fuchsia-600 via-purple-600 to-rose-500 text-white text-sm font-semibold flex items-center gap-1.5 disabled:opacity-50 shrink-0"
               >
